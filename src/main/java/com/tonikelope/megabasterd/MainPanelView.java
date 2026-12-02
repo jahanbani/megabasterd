@@ -1174,6 +1174,10 @@ public final class MainPanelView extends javax.swing.JFrame {
 
             final Set<String> approvedLinks = dialog.getApprovedLinks();
             final boolean priority = dialog.getPriority_checkbox().isSelected();
+            for (GoFileClient.Entry file : dialog.getApprovedGoFile()) {
+                getMain_panel().getDownload_manager().getTransference_provision_queue()
+                        .add(Download.fromGoFile(getMain_panel(), file, dl_path, priority));
+            }
 
             Runnable run = () -> {
 

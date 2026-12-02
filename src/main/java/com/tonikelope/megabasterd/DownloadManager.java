@@ -181,7 +181,9 @@ public class DownloadManager extends TransferenceManager {
             // failed-to-provision downloads survive in the downloads table,
             // so they kept being resurrected on every restart via
             // resumeDownloads -> selectDownloads. Closes #699.
-            delete_down.add(((Download) d).getUrl());
+            if (((Download) d).canRemoveRegistration()) {
+                delete_down.add(((Download) d).getUrl());
+            }
         }
 
         MiscTools.GUIRun(() -> {

@@ -26,6 +26,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Iterator;
+import java.util.List;
+import java.util.Arrays;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -35,8 +37,10 @@ import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPasswordField;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.SwingWorker;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
 /**
@@ -51,6 +55,8 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     private final MainPanel _main_panel;
     private DownloadImport approvedImport;
     private boolean previewOpen;
+    private boolean importingText;
+    private SwingWorker<DownloadImport, Void> goFilePreview;
 
     public MainPanel getMain_panel() {
         return _main_panel;
@@ -74,6 +80,10 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
 
     Set<String> getApprovedLinks() {
         return approvedImport.ready;
+    }
+
+    List<GoFileClient.Entry> getApprovedGoFile() {
+        return approvedImport.goFileDownloads;
     }
 
     public JTextArea getLinks_textarea() {
@@ -289,9 +299,12 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
         history.addActionListener(event -> showHistory());
         JButton passwords = new JButton(tr("archive.title"));
         passwords.addActionListener(event -> ArchivePasswordDialog.open(this));
+        JButton goFileToken = new JButton(tr("gofile.token_button"));
+        goFileToken.addActionListener(event -> promptGoFileToken());
         tools.add(text);
         tools.add(history);
         tools.add(passwords);
+        tools.add(goFileToken);
         JPanel content = new JPanel(new BorderLayout());
         content.add(getContentPane(), BorderLayout.CENTER);
         content.add(tools, BorderLayout.SOUTH);
@@ -307,12 +320,75 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     }
 
     private void previewImport() {
-        if (previewOpen) {
+        if (previewOpen || importingText) {
             return;
         }
         previewOpen = true;
+        DownloadImport batch = DownloadImport.parse(links_textarea.getText());
+        if (!batch.hasGoFile()) {
+            showImportPreview(batch);
+            return;
+        }
+        if (batch.needsGoFileToken() && GoFileClient.token().isEmpty()) {
+            promptGoFileToken();
+        }
+        final String destination = _download_path;
+        dance_button.setEnabled(false);
+        dance_button.setText(tr("gofile.resolving"));
+        change_dir_button.setEnabled(false);
+        links_textarea.setEnabled(false);
+        dlc_button.setEnabled(false);
+        goFilePreview = new SwingWorker<DownloadImport, Void>() {
+            @Override
+            protected DownloadImport doInBackground() {
+                return batch.resolveGoFile(Paths.get(destination), GoFileClient.DEFAULT, link -> {
+                    final char[][] result = new char[1][];
+                    GUIRunAndWait(() -> {
+                        if (isShowing()) {
+                            result[0] = promptSecret(tr("gofile.share_password_prompt", link), tr("gofile.title"));
+                        }
+                    });
+                    return result[0];
+                });
+            }
+
+            @Override
+            protected void done() {
+                goFilePreview = null;
+                setPreviewButtonLabel();
+                dance_button.setEnabled(true);
+                change_dir_button.setEnabled(true);
+                links_textarea.setEnabled(true);
+                dlc_button.setEnabled(true);
+                if (isCancelled() || !isShowing()) {
+                    previewOpen = false;
+                    return;
+                }
+                try {
+                    showImportPreview(get());
+                } catch (InterruptedException ex) {
+                    previewOpen = false;
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    previewOpen = false;
+                    JOptionPane.showMessageDialog(LinkGrabberDialog.this, tr("gofile.network_error"),
+                            tr("gofile.title"), JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        };
+        goFilePreview.execute();
+    }
+
+    @Override
+    public void dispose() {
+        if (goFilePreview != null) {
+            goFilePreview.cancel(true);
+        }
+        super.dispose();
+    }
+
+    private void showImportPreview(DownloadImport batch) {
         try {
-            DownloadImport batch = DownloadImport.parse(links_textarea.getText());
             DownloadImportPreview preview = new DownloadImportPreview(this, batch, _download_path, historyFile());
             preview.setVisible(true);
             if (preview.isConfirmed()) {
@@ -325,13 +401,37 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
         }
     }
 
+    private void promptGoFileToken() {
+        char[] secret = promptSecret(tr("gofile.token_prompt"), tr("gofile.title"));
+        if (secret != null) {
+            try {
+                GoFileClient.setSessionToken(new String(secret).trim());
+            } finally {
+                Arrays.fill(secret, '\0');
+            }
+        }
+    }
+
+    private char[] promptSecret(String message, String title) {
+        JPasswordField field = new JPasswordField(26);
+        Object[] fields = {message, field};
+        int answer = JOptionPane.showConfirmDialog(this, fields, title, JOptionPane.OK_CANCEL_OPTION);
+        char[] result = answer == JOptionPane.OK_OPTION ? field.getPassword() : null;
+        field.setText("");
+        return result;
+    }
+
     private void importText(JButton button) {
+        if (previewOpen) {
+            return;
+        }
         JFileChooser chooser = new JFileChooser();
         chooser.setFileFilter(new FileNameExtensionFilter(tr("import.text_files"), "txt"));
         if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
         Path file = chooser.getSelectedFile().toPath();
+        importingText = true;
         button.setEnabled(false);
         new javax.swing.SwingWorker<String, Void>() {
             @Override
@@ -341,6 +441,7 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
 
             @Override
             protected void done() {
+                importingText = false;
                 button.setEnabled(true);
                 if (!isDisplayable() || !isVisible()) {
                     return;
@@ -361,6 +462,9 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     }
 
     private void showHistory() {
+        if (previewOpen) {
+            return;
+        }
         Path file = historyFile();
         try {
             String text = String.join("\n", DownloadImportFiles.history(file));
@@ -380,7 +484,7 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     }
 
     private void appendImportText(String text) {
-        if (!text.isEmpty()) {
+        if (!previewOpen && !text.isEmpty()) {
             links_textarea.append((links_textarea.getDocument().getLength() == 0 ? "" : "\n") + text);
         }
     }

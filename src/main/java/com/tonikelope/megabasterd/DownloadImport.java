@@ -1,15 +1,22 @@
 package com.tonikelope.megabasterd;
 
 import java.io.UnsupportedEncodingException;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,11 +46,17 @@ final class DownloadImport {
         final int line;
         final String link;
         final String status;
+        final String detail;
 
         Row(int line, String link, String status) {
+            this(line, link, status, link);
+        }
+
+        Row(int line, String link, String status, String detail) {
             this.line = line;
             this.link = link;
             this.status = status;
+            this.detail = detail;
         }
 
         boolean ready() {
@@ -55,12 +68,84 @@ final class DownloadImport {
     final Set<String> ready;
     final Set<String> external;
     final Set<String> found;
+    final List<GoFileClient.Entry> goFileDownloads;
 
-    private DownloadImport(List<Row> rows, Set<String> ready, Set<String> external, Set<String> found) {
+    private DownloadImport(List<Row> rows, Set<String> ready, Set<String> external, Set<String> found,
+            List<GoFileClient.Entry> goFileDownloads) {
         this.rows = Collections.unmodifiableList(rows);
         this.ready = Collections.unmodifiableSet(ready);
         this.external = Collections.unmodifiableSet(external);
         this.found = Collections.unmodifiableSet(found);
+        this.goFileDownloads = Collections.unmodifiableList(goFileDownloads);
+    }
+
+    boolean hasGoFile() {
+        return rows.stream().anyMatch(row -> GOFILE.equals(row.status));
+    }
+
+    boolean needsGoFileToken() {
+        return rows.stream().anyMatch(row -> GOFILE.equals(row.status) && GoFileClient.isShare(row.link));
+    }
+
+    int readyCount() {
+        return ready.size() + goFileDownloads.size();
+    }
+
+    DownloadImport resolveGoFile(Path destination, GoFileClient client, Function<String, char[]> askPassword) {
+        List<Row> resolved = new ArrayList<>();
+        List<GoFileClient.Entry> downloads = new ArrayList<>();
+        Set<String> remainingExternal = new LinkedHashSet<>(external);
+        Set<String> urls = new LinkedHashSet<>();
+        Set<Path> paths = new LinkedHashSet<>();
+        for (Row row : rows) {
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            if (!GOFILE.equals(row.status)) {
+                resolved.add(row);
+                continue;
+            }
+            try {
+                List<GoFileClient.Entry> files;
+                try {
+                    files = client.resolve(row.link, null);
+                } catch (GoFileClient.Failure ex) {
+                    if (!"gofile.share_password".equals(ex.messageKey)) {
+                        throw ex;
+                    }
+                    char[] password = askPassword.apply(row.link);
+                    if (password == null) {
+                        throw ex;
+                    }
+                    try {
+                        files = client.resolve(row.link, password);
+                    } finally {
+                        Arrays.fill(password, '\0');
+                    }
+                }
+                remainingExternal.remove(row.link);
+                for (GoFileClient.Entry file : files) {
+                    Path target = destination.resolve(file.relativePath);
+                    String status = QUEUE;
+                    if (urls.contains(file.url) || paths.contains(target)) {
+                        status = "import.status.duplicate";
+                    } else if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        status = "gofile.exists";
+                    } else {
+                        downloads.add(file);
+                        urls.add(file.url);
+                        paths.add(target);
+                    }
+                    resolved.add(new Row(row.line, target.toString(), status,
+                            target + "\n" + row.link + "\n" + MiscTools.formatBytes(file.size)));
+                }
+            } catch (GoFileClient.Failure ex) {
+                resolved.add(new Row(row.line, row.link, ex.messageKey));
+            } catch (IOException ex) {
+                resolved.add(new Row(row.line, row.link, "gofile.network_error"));
+            }
+        }
+        return new DownloadImport(resolved, ready, remainingExternal, found, downloads);
     }
 
     static DownloadImport parse(String text) {
@@ -103,7 +188,7 @@ final class DownloadImport {
                 rows.add(row);
             }
         }
-        return new DownloadImport(rows, ready, external, found);
+        return new DownloadImport(rows, ready, external, found, Collections.emptyList());
     }
 
     private static void addEncoded(List<String> candidates, String text) {
@@ -160,7 +245,9 @@ final class DownloadImport {
                     && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
                 String host = uri.getHost().toLowerCase(Locale.ROOT);
                 if (host.equals("gofile.io") || host.endsWith(".gofile.io")) {
-                    return new Row(line, link, GOFILE);
+                    String secure = "https" + link.substring(link.indexOf(':'));
+                    return new Row(line, secure, GoFileClient.isShare(secure) || GoFileClient.isDownloadUrl(secure)
+                            ? GOFILE : EXTERNAL);
                 }
                 if (LEGACY_CRYPTER.matcher(link).matches()) {
                     return new Row(line, link, QUEUE);

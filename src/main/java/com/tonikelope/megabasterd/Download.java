@@ -76,6 +76,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
     private final Object _turbo_proxy_lock;
     private volatile boolean _notified;
     private final String _url;
+    private final boolean _goFile;
+    private boolean _freshGoFile;
+    private volatile boolean _goFileRunning;
     private final String _download_path;
     private final String _custom_chunks_dir;
     private volatile String _file_name;
@@ -201,13 +204,17 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _notified = false;
         _main_panel = main_panel;
         _url = url;
+        _goFile = GoFileClient.isDownloadUrl(url);
+        if (_goFile) {
+            _auto_retry_on_error = false;
+        }
         _download_path = download_path;
         _file_name = file_name;
         _file_key = file_key;
         _file_size = file_size;
         _file_pass = file_pass;
         _file_noexpire = file_noexpire;
-        _use_slots = use_slots;
+        _use_slots = use_slots && !_goFile;
         _restart = restart;
         _secure_notify_lock = new Object();
         _progress_lock = new Object();
@@ -247,13 +254,17 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _notified = false;
         _main_panel = download.getMain_panel();
         _url = download.getUrl();
+        _goFile = download.isGoFile();
+        if (_goFile) {
+            _auto_retry_on_error = false;
+        }
         _download_path = download.getDownload_path();
         _file_name = download.getFile_name();
         _file_key = download.getFile_key();
         _file_size = download.getFile_size();
         _file_pass = download.getFile_pass();
         _file_noexpire = download.getFile_noexpire();
-        _use_slots = download.getMain_panel().isUse_slots_down();
+        _use_slots = download.getMain_panel().isUse_slots_down() && !_goFile;
         _restart = true;
         _secure_notify_lock = new Object();
         _progress_lock = new Object();
@@ -270,6 +281,21 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _custom_chunks_dir = download.getCustom_chunks_dir();
         _turbo = false;
 
+    }
+
+    static Download fromGoFile(MainPanel main, GoFileClient.Entry file, String destination, boolean priority) {
+        Download download = new Download(main, new MegaAPI(), file.url, destination, file.relativePath.toString(),
+                file.md5, file.size, null, null, false, false, null, priority);
+        download._freshGoFile = true;
+        return download;
+    }
+
+    boolean isGoFile() {
+        return _goFile;
+    }
+
+    boolean canRemoveRegistration() {
+        return !_goFile || (!_restart_triggered.get() && (!_freshGoFile || _provision_ok));
     }
 
     public boolean isPriority() {
@@ -525,6 +551,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
             getView().resume();
 
+            if (_goFile) {
+                secureNotify();
+            }
             _main_panel.getDownload_manager().setPaused_all(false);
 
         } else {
@@ -544,6 +573,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
     @Override
     public void restart() {
 
+        if (_goFile && !_restart_triggered.compareAndSet(false, true)) {
+            return;
+        }
         Download new_download = new Download(this);
 
         getMain_panel().getDownload_manager().getTransference_remove_queue().add(this);
@@ -656,10 +688,12 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         // (expired link, deleted file on MEGA, ...) stayed in the downloads
         // table forever and got resurrected on every restart via
         // resumeDownloads -> selectDownloads. Closes #699.
-        try {
-            deleteDownload(_url);
-        } catch (SQLException ex) {
-            LOG.log(SEVERE, null, ex);
+        if (canRemoveRegistration()) {
+            try {
+                deleteDownload(_url);
+            } catch (SQLException ex) {
+                LOG.log(SEVERE, null, ex);
+            }
         }
 
         _main_panel.getDownload_manager().getTransference_remove_queue().add(this);
@@ -691,6 +725,12 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         });
 
         getView().printStatusNormal("Starting download, please wait...");
+
+        if (_goFile) {
+            runGoFile();
+            finishDownload();
+            return;
+        }
 
         try {
 
@@ -1137,6 +1177,52 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
             }
         }
 
+        finishDownload();
+    }
+
+    private void runGoFile() {
+        _goFileRunning = true;
+        try {
+            GoFileClient.Entry entry = new GoFileClient.Entry(_url, Paths.get(_file_name), _file_size, _file_key);
+            _thread_pool.execute(getProgress_meter());
+            _main_panel.getGlobal_dl_speed().attachTransference(this);
+            getView().printStatusNormal(I18n.tr("gofile.downloading"));
+            MiscTools.GUIRun(() -> {
+                getView().getProgress_pbar().setVisible(true);
+                getView().getPause_button().setVisible(true);
+            });
+            GoFileTransfer.download(GoFileClient.DEFAULT, entry, Paths.get(_download_path),
+                    _main_panel.getStream_supervisor(), this::continueGoFile, this::setProgress);
+            getView().printStatusOK("File successfully downloaded!");
+        } catch (IOException | RuntimeException ex) {
+            if (_canceled) {
+                getView().printStatusNormal("Download CANCELED!");
+            } else if (!_main_panel.isExit()) {
+                _status_error = I18n.tr(ex instanceof GoFileClient.Failure
+                        ? ((GoFileClient.Failure) ex).messageKey : "gofile.transfer_error");
+                getView().printStatusError(_status_error);
+            }
+        } finally {
+            _goFileRunning = false;
+            _exit = true;
+            _main_panel.getGlobal_dl_speed().detachTransference(this);
+            _thread_pool.shutdown();
+            getView().hideAllExceptStatus();
+        }
+    }
+
+    private boolean continueGoFile() {
+        if (_pause && !_exit && !_main_panel.isExit()) {
+            setPaused_workers(1);
+            pause_worker_mono();
+            while (_pause && !_exit && !_main_panel.isExit()) {
+                secureWait();
+            }
+        }
+        return !_exit && !_main_panel.isExit();
+    }
+
+    private void finishDownload() {
         if (_file != null && !getView().isKeepTempFileSelected()) {
             _file.delete();
 
@@ -1158,7 +1244,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
             }
         }
 
-        if ((_status_error == null && !_canceled) || global_cancel || !_auto_retry_on_error) {
+        if (global_cancel || (_goFile
+                ? _canceled || (_status_error == null && !_main_panel.isExit())
+                : (_status_error == null && !_canceled) || !_auto_retry_on_error)) {
 
             try {
                 deleteDownload(_url);
@@ -1279,8 +1367,20 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
         _provision_ok = false;
 
+        if (_goFile && _file_name == null) {
+            try {
+                GoFileClient.Entry entry = GoFileClient.DEFAULT.resolve(_url, null).get(0);
+                _file_name = entry.relativePath.toString();
+                _file_size = entry.size;
+                _file_key = entry.md5;
+            } catch (IOException ex) {
+                _status_error = I18n.tr(ex instanceof GoFileClient.Failure
+                        ? ((GoFileClient.Failure) ex).messageKey : "gofile.network_error");
+            }
+        }
+
         try {
-            if (_file_name == null) {
+            if (_file_name == null && !_goFile) {
 
                 //New single file links
                 file_info = getMegaFileMetadata(_url, getMain_panel().getView(), retry);
@@ -1334,7 +1434,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                     }
 
                 }
-            } else {
+            } else if (_file_name != null) {
 
                 String filename = _download_path + "/" + _file_name;
 
@@ -1342,7 +1442,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
                 File temp_file = new File(filename + ".mctemp");
 
-                if (file.exists() && !temp_file.exists() && file.length() != _file_size) {
+                if (!_goFile && file.exists() && !temp_file.exists() && file.length() != _file_size) {
                     _file_name = _file_name.replaceFirst("\\..*$", "_" + MiscTools.genID(8) + "_$0");
                 }
 
@@ -1354,7 +1454,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                 //Resuming single file links and new/resuming folder links
                 try {
 
-                    deleteDownload(_url); //If resuming
+                    if (!_freshGoFile) {
+                        deleteDownload(_url); //If resuming
+                    }
 
                     _file_name = DBTools.insertDownloadReturningName(_url, _ma.getFull_email(), _download_path, _file_name, _file_key, _file_size, _file_pass, _file_noexpire, _custom_chunks_dir);
 
@@ -2165,7 +2267,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
     @Override
     public int getTotWorkers() {
-        return getChunkworkers().size();
+        return _goFile ? (_goFileRunning ? 1 : 0) : getChunkworkers().size();
     }
 
 }

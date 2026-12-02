@@ -42,7 +42,7 @@ final class DownloadImportPreview extends JDialog {
         JPanel header = new JPanel(new BorderLayout(8, 6));
         header.add(destinationLabel, BorderLayout.LINE_START);
         header.add(path, BorderLayout.CENTER);
-        header.add(new JLabel(tr("import.preview_summary", batch.ready.size(), batch.rows.size() - batch.ready.size())),
+        header.add(new JLabel(tr("import.preview_summary", batch.readyCount(), batch.rows.size() - batch.readyCount())),
                 BorderLayout.SOUTH);
         panel.add(header, BorderLayout.NORTH);
 
@@ -89,7 +89,7 @@ final class DownloadImportPreview extends JDialog {
         detail.getAccessibleContext().setAccessibleName(tr("import.column.entry"));
         table.getSelectionModel().addListSelectionListener(event -> {
             int row = table.getSelectedRow();
-            detail.setText(row < 0 ? "" : batch.rows.get(row).link);
+            detail.setText(row < 0 ? "" : batch.rows.get(row).detail);
             detail.setCaretPosition(0);
         });
         if (!batch.rows.isEmpty()) {
@@ -123,7 +123,7 @@ final class DownloadImportPreview extends JDialog {
         JButton back = new JButton(tr("import.back"));
         back.addActionListener(event -> dispose());
         JButton queue = new JButton(tr("import.queue"));
-        queue.setEnabled(!batch.ready.isEmpty());
+        queue.setEnabled(batch.readyCount() > 0);
         queue.addActionListener(event -> {
             if (saveHistory(history, batch) || JOptionPane.showConfirmDialog(this,
                     tr("import.queue_without_history"), getTitle(), JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {

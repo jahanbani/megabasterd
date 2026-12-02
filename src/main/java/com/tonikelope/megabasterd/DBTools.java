@@ -205,7 +205,8 @@ public class DBTools {
 
         SQLException last_ex = null;
 
-        for (int attempt = 0; attempt < 50; attempt++) {
+        int attempts = GoFileClient.isDownloadUrl(url) ? 1 : 50;
+        for (int attempt = 0; attempt < attempts; attempt++) {
 
             String candidate_name = (attempt == 0) ? filename : _appendSuffix(filename, "_" + MiscTools.genID(6));
 
@@ -227,7 +228,7 @@ public class DBTools {
             } catch (SQLException ex) {
                 last_ex = ex;
                 String msg = ex.getMessage() == null ? "" : ex.getMessage().toLowerCase();
-                if (!msg.contains("unique") && !msg.contains("constraint")) {
+                if (attempt + 1 == attempts || (!msg.contains("unique") && !msg.contains("constraint"))) {
                     throw ex;
                 }
                 Logger.getLogger(DBTools.class.getName()).log(Level.INFO, "insertDownload UNIQUE collision on {0}, retrying with suffix", candidate_name);

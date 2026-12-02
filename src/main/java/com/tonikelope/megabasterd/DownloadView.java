@@ -536,13 +536,16 @@ public class DownloadView extends javax.swing.JPanel implements TransferenceView
 
                 c.setVisible(true);
             }
+            if (_download.isGoFile()) {
+                keep_temp_checkbox.setVisible(false);
+            }
         });
     }
 
     @Override
     public void resume() {
 
-        printStatusNormal("Downloading file from mega ...");
+        printStatusNormal(_download.isGoFile() ? I18n.tr("gofile.downloading") : "Downloading file from mega ...");
 
         MiscTools.GUIRunAndWait(() -> {
             for (JComponent c : new JComponent[]{pause_button, speed_label, slots_label, slots_spinner, progress_pbar, file_name_label, file_size_label}) {

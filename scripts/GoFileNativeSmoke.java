@@ -142,6 +142,14 @@ class GoFileNativeSmoke {
     }
 
     private static void checkRanges(Path directory) throws Exception {
+        long mib = 1024L * 1024;
+        require(Download.USE_SLOTS_DEFAULT && GoFileRanges.slotsFor(96 * mib, Download.WORKERS_DEFAULT) == 6,
+                "default multi-slot mode uses six ranges on eligible GoFile files");
+        require(GoFileRanges.slotsFor(320 * mib, 20) == 20 && GoFileRanges.slotsFor(1024 * mib, 100) == 20,
+                "GoFile honors the full download slot setting range");
+        require(GoFileRanges.slotsFor(32 * mib - 1, 20) == 1 && GoFileRanges.slotsFor(320 * mib, 1) == 1,
+                "small files and disabled multi-slot mode use one stream");
+
         byte[] source = new byte[32 * 1024 * 1024 + 37];
         new Random(42).nextBytes(source);
         String digest = MiscTools.bin2hex(MessageDigest.getInstance("MD5").digest(source));

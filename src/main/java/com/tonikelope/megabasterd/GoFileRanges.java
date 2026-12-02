@@ -20,7 +20,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 
 final class GoFileRanges {
-    private static final int MAX_SLOTS = 4;
     private static final long MIN_BYTES_PER_SLOT = 16L * 1024 * 1024;
 
     private static final class UnsupportedRange extends IOException {
@@ -29,9 +28,13 @@ final class GoFileRanges {
     private GoFileRanges() {
     }
 
+    static int slotsFor(long size, int configuredSlots) {
+        return (int) Math.max(1, Math.min(Math.min(configuredSlots, Transference.MAX_WORKERS), size / MIN_BYTES_PER_SLOT));
+    }
+
     static boolean transfer(GoFileClient client, GoFileClient.Entry entry, Path temporary, int slots,
             StreamThrottlerSupervisor throttle, GoFileTransfer.Gate gate, LongConsumer progress) throws IOException {
-        int count = (int) Math.min(Math.min(slots, MAX_SLOTS), entry.size / MIN_BYTES_PER_SLOT);
+        int count = slotsFor(entry.size, slots);
         if (count < 2) {
             return false;
         }

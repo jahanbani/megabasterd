@@ -11,6 +11,9 @@ package com.tonikelope.megabasterd;
 
 import static com.tonikelope.megabasterd.MainPanel.*;
 import static com.tonikelope.megabasterd.MiscTools.*;
+import static com.tonikelope.megabasterd.I18n.tr;
+import java.awt.BorderLayout;
+import java.awt.FlowLayout;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -18,6 +21,9 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Iterator;
 import java.util.Set;
@@ -27,6 +33,9 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
@@ -40,6 +49,8 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     private String _download_path, _selected_item;
     private final ClipboardSpy _clipboardspy;
     private final MainPanel _main_panel;
+    private DownloadImport approvedImport;
+    private boolean previewOpen;
 
     public MainPanel getMain_panel() {
         return _main_panel;
@@ -59,6 +70,10 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
 
     public String getDownload_path() {
         return _download_path;
+    }
+
+    Set<String> getApprovedLinks() {
+        return approvedImport.ready;
     }
 
     public JTextArea getLinks_textarea() {
@@ -87,6 +102,8 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
 
             translateLabels(this);
 
+            addImportActions();
+            setPreviewButtonLabel();
             download_dir_label.setText(truncateText(_download_path, 80));
 
             if (_main_panel.isUse_mega_account_down() && _main_panel.getMega_accounts().size() > 0) {
@@ -261,10 +278,112 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
 
     private void dance_buttonActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_dance_buttonActionPerformed
 
-        _download = true;
-
-        setVisible(false);
+        previewImport();
     }//GEN-LAST:event_dance_buttonActionPerformed
+
+    private void addImportActions() {
+        JPanel tools = new JPanel(new FlowLayout(FlowLayout.LEADING));
+        JButton text = new JButton(tr("import.text"));
+        text.addActionListener(event -> importText(text));
+        JButton history = new JButton(tr("import.history"));
+        history.addActionListener(event -> showHistory());
+        JButton passwords = new JButton(tr("archive.title"));
+        passwords.addActionListener(event -> ArchivePasswordDialog.open(this));
+        tools.add(text);
+        tools.add(history);
+        tools.add(passwords);
+        JPanel content = new JPanel(new BorderLayout());
+        content.add(getContentPane(), BorderLayout.CENTER);
+        content.add(tools, BorderLayout.SOUTH);
+        setContentPane(content);
+    }
+
+    private void setPreviewButtonLabel() {
+        dance_button.setText(tr("import.preview"));
+    }
+
+    private Path historyFile() {
+        return DownloadImportFiles.userFile("link-history.txt");
+    }
+
+    private void previewImport() {
+        if (previewOpen) {
+            return;
+        }
+        previewOpen = true;
+        try {
+            DownloadImport batch = DownloadImport.parse(links_textarea.getText());
+            DownloadImportPreview preview = new DownloadImportPreview(this, batch, _download_path, historyFile());
+            preview.setVisible(true);
+            if (preview.isConfirmed()) {
+                approvedImport = batch;
+                _download = true;
+                setVisible(false);
+            }
+        } finally {
+            previewOpen = false;
+        }
+    }
+
+    private void importText(JButton button) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setFileFilter(new FileNameExtensionFilter(tr("import.text_files"), "txt"));
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        Path file = chooser.getSelectedFile().toPath();
+        button.setEnabled(false);
+        new javax.swing.SwingWorker<String, Void>() {
+            @Override
+            protected String doInBackground() throws IOException {
+                return DownloadImportFiles.readImport(file);
+            }
+
+            @Override
+            protected void done() {
+                button.setEnabled(true);
+                if (!isDisplayable() || !isVisible()) {
+                    return;
+                }
+                try {
+                    appendImportText(get());
+                    if (dance_button.isEnabled()) {
+                        previewImport();
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    JOptionPane.showMessageDialog(LinkGrabberDialog.this, tr("import.text_error", file),
+                            tr("import.text"), JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
+    private void showHistory() {
+        Path file = historyFile();
+        try {
+            String text = String.join("\n", DownloadImportFiles.history(file));
+            JTextArea area = new JTextArea(text, 12, 66);
+            area.setEditable(false);
+            area.setCaretPosition(0);
+            Object[] options = {tr("import.load_into_editor"), tr("import.back")};
+            Object[] message = {file.toString(), tr("import.history_note"), new JScrollPane(area)};
+            if (JOptionPane.showOptionDialog(this, message, tr("import.history"), JOptionPane.DEFAULT_OPTION,
+                    JOptionPane.PLAIN_MESSAGE, null, options, options[1]) == 0) {
+                appendImportText(text);
+            }
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, tr("import.history_error", file), tr("import.history"),
+                    JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void appendImportText(String text) {
+        if (!text.isEmpty()) {
+            links_textarea.append((links_textarea.getDocument().getLength() == 0 ? "" : "\n") + text);
+        }
+    }
 
     private void change_dir_buttonActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_change_dir_buttonActionPerformed
 
@@ -430,7 +549,7 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
                     MiscTools.GUIRun(() -> {
                         getUse_mega_account_down_combobox().setEnabled(true);
 
-                        getDance_button().setText(LabelTranslatorSingleton.getInstance().translate("Let's dance, baby"));
+                        setPreviewButtonLabel();
 
                         getDance_button().setEnabled(true);
 
@@ -460,6 +579,9 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
     public void notifyClipboardChange() {
 
         MiscTools.GUIRun(() -> {
+            if (previewOpen || !links_textarea.isEnabled()) {
+                return;
+            }
             String new_text = extractMegaLinksFromString(extractStringFromClipboardContents(_clipboardspy.getContents()));
 
             if (new_text == null || new_text.isEmpty()) {

@@ -30,6 +30,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1171,47 +1172,41 @@ public final class MainPanelView extends javax.swing.JFrame {
 
             final MainPanelView tthis = this;
 
+            final Set<String> approvedLinks = dialog.getApprovedLinks();
+            final boolean priority = dialog.getPriority_checkbox().isSelected();
+
             Runnable run = () -> {
 
-                String link_data = MiscTools.extractMegaLinksFromString(dialog.getLinks_textarea().getText());
-
-                Set<String> urls = new HashSet(findAllRegex("(?:https?|mega)://[^\r\n]+(#[^\r\n!]*?)?![^\r\n!]+![^\\?\r\n/]+", link_data, 0));
-
-                Set<String> megadownloader = new HashSet(findAllRegex("mega://enc[^\r\n]+", link_data, 0));
-
-                megadownloader.forEach((link) -> {
-                    try {
-
-                        urls.add(decryptMegaDownloaderLink(link));
-
-                    } catch (Exception ex) {
-                        LOG.log(SEVERE, null, ex);
-                    }
-                });
-
-                Set<String> elc = new HashSet(findAllRegex("mega://elc[^\r\n]+", link_data, 0));
-
-                elc.forEach((link) -> {
-                    try {
-
-                        urls.addAll(CryptTools.decryptELC(link, getMain_panel()));
-
-                    } catch (Exception ex) {
-                        LOG.log(SEVERE, null, ex);
-                    }
-                });
-
-                Set<String> dlc = new HashSet(findAllRegex("dlc://([^\r\n]+)", link_data, 1));
-
-                dlc.stream().map((d) -> CryptTools.decryptDLC(d, _main_panel)).forEachOrdered((links) -> {
-                    links.stream().filter((link) -> (findFirstRegex("(?:https?|mega)://[^\r\n](#[^\r\n!]*?)?![^\r\n!]+![^\\?\r\n/]+", link, 0) != null)).forEachOrdered((link) -> {
+                Set<String> urls = new LinkedHashSet<>();
+                for (String link : approvedLinks) {
+                    if (link.startsWith("mega://enc")) {
+                        try {
+                            String decrypted = decryptMegaDownloaderLink(link);
+                            if (decrypted != null) {
+                                urls.add(decrypted);
+                            }
+                        } catch (Exception ex) {
+                            LOG.log(SEVERE, null, ex);
+                        }
+                    } else if (link.startsWith("mega://elc")) {
+                        try {
+                            urls.addAll(CryptTools.decryptELC(link, getMain_panel()));
+                        } catch (Exception ex) {
+                            LOG.log(SEVERE, null, ex);
+                        }
+                    } else {
                         urls.add(link);
-                    });
-                });
+                    }
+                }
 
                 if (!urls.isEmpty()) {
 
-                    Set<String> folder_file_links = new HashSet(findAllRegex("(?:https?|mega)://[^\r\n]+#F\\*[^\r\n!]*?![^\r\n!]+![^\\?\r\n/]+", link_data, 0));
+                    Set<String> folder_file_links = new LinkedHashSet<>();
+                    for (String url : urls) {
+                        if (url.startsWith("https://mega.nz/#F*")) {
+                            folder_file_links.add(url);
+                        }
+                    }
 
                     getMain_panel().getDownload_manager().getTransference_preprocess_global_queue().addAll(folder_file_links);
 
@@ -1314,7 +1309,7 @@ public final class MainPanelView extends javax.swing.JFrame {
 
                                                 if (!((String) folder_link.get("url")).equals("*")) {
 
-                                                    download = new Download(getMain_panel(), ma, (String) folder_link.get("url"), dl_path, (String) folder_link.get("filename"), (String) folder_link.get("filekey"), (long) folder_link.get("filesize"), null, null, getMain_panel().isUse_slots_down(), false, getMain_panel().isUse_custom_chunks_dir() ? getMain_panel().getCustom_chunks_dir() : null, dialog.getPriority_checkbox().isSelected());
+                                                    download = new Download(getMain_panel(), ma, (String) folder_link.get("url"), dl_path, (String) folder_link.get("filename"), (String) folder_link.get("filekey"), (long) folder_link.get("filesize"), null, null, getMain_panel().isUse_slots_down(), false, getMain_panel().isUse_custom_chunks_dir() ? getMain_panel().getCustom_chunks_dir() : null, priority);
 
                                                     getMain_panel().getDownload_manager().getTransference_provision_queue().add(download);
 
@@ -1363,7 +1358,7 @@ public final class MainPanelView extends javax.swing.JFrame {
                                     }
                                 }
 
-                                download = new Download(getMain_panel(), ma, url, dl_path, null, null, null, null, null, getMain_panel().isUse_slots_down(), false, getMain_panel().isUse_custom_chunks_dir() ? getMain_panel().getCustom_chunks_dir() : null, dialog.getPriority_checkbox().isSelected());
+                                download = new Download(getMain_panel(), ma, url, dl_path, null, null, null, null, null, getMain_panel().isUse_slots_down(), false, getMain_panel().isUse_custom_chunks_dir() ? getMain_panel().getCustom_chunks_dir() : null, priority);
 
                                 getMain_panel().getDownload_manager().getTransference_provision_queue().add(download);
 

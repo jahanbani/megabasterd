@@ -208,6 +208,7 @@ public class ChunkWriterManager implements Runnable, SecureSingleThreadNotifiabl
         LOG.log(Level.INFO, "{0} ChunkWriterManager LAST CHUNK WRITTEN -> [{1}] {2} {3}...", new Object[]{Thread.currentThread().getName(), _last_chunk_id_written, _bytes_written, _download.getFile_name()});
         boolean download_finished = false;
         if (_file_size > 0) {
+            byte[] buffer = new byte[64 * 1024];
 
             try {
 
@@ -301,11 +302,9 @@ public class ChunkWriterManager implements Runnable, SecureSingleThreadNotifiabl
                                     break;
                                 }
 
-                                byte[] buffer = new byte[MainPanel.DEFAULT_BYTE_BUFFER_SIZE];
-
                                 int reads;
 
-                                try (CipherInputStream cis = new CipherInputStream(new BufferedInputStream(new FileInputStream(chunk_file)), genDecrypter("AES", "AES/CTR/NoPadding", _byte_file_key, forwardMEGALinkKeyIV(_byte_iv, _bytes_written)))) {
+                                try (CipherInputStream cis = new CipherInputStream(new BufferedInputStream(new FileInputStream(chunk_file), buffer.length), genDecrypter("AES", "AES/CTR/NoPadding", _byte_file_key, forwardMEGALinkKeyIV(_byte_iv, _bytes_written)))) {
                                     while ((reads = cis.read(buffer)) != -1) {
                                         _download.getOutput_stream().write(buffer, 0, reads);
                                     }

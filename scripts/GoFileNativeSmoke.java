@@ -18,6 +18,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.swing.SwingUtilities;
@@ -38,6 +42,7 @@ class GoFileNativeSmoke {
         Path directory = Files.createTempDirectory("megabasterd-gofile-smoke-");
         try {
             checkIntegration(directory);
+            checkRanges(directory);
         } finally {
             GoFileClient.setSessionToken(null);
             try (Stream<Path> files = Files.walk(directory)) {
@@ -96,24 +101,24 @@ class GoFileNativeSmoke {
 
         GoFileClient.Entry first = preview.goFileDownloads.get(0);
         List<Long> progress = new ArrayList<>();
-        GoFileTransfer.download(client, first, directory, null, () -> true, progress::add);
+        GoFileTransfer.download(client, first, directory, 1, null, () -> true, progress::add);
         require(Arrays.equals(CONTENT, Files.readAllBytes(expected)), "native queue transport writes file bytes");
         require(progress.get(progress.size() - 1) == CONTENT.length, "byte progress reported");
         Request get = http.get(http.size() - 1);
         require(("accountToken=" + TOKEN).equals(get.getRequestProperty("Cookie")), "authorized storage request");
 
-        expectFailure(() -> GoFileTransfer.download(client, first, directory, null, () -> true, n -> { }),
+        expectFailure(() -> GoFileTransfer.download(client, first, directory, 1, null, () -> true, n -> { }),
                 "gofile.exists");
         require(Arrays.equals(CONTENT, Files.readAllBytes(expected)), "existing file is preserved");
         GoFileClient.Entry changed = new GoFileClient.Entry(FILE, Paths.get("wrong.txt"), CONTENT.length,
                 "00000000000000000000000000000000");
-        expectFailure(() -> GoFileTransfer.download(client, changed, directory, null, () -> true, n -> { }),
+        expectFailure(() -> GoFileTransfer.download(client, changed, directory, 1, null, () -> true, n -> { }),
                 "gofile.integrity_error");
         require(Files.notExists(directory.resolve("wrong.txt")), "failed integrity check leaves no destination file");
 
         GoFileClient.Entry other = preview.goFileDownloads.get(1);
         try {
-            GoFileTransfer.download(client, other, directory, null, () -> false, n -> { });
+            GoFileTransfer.download(client, other, directory, 1, null, () -> false, n -> { });
             throw new AssertionError("canceled transfer should stop");
         } catch (InterruptedIOException expectedCancellation) {
             require(Files.notExists(directory.resolve(other.relativePath)), "cancellation leaves no destination file");
@@ -134,6 +139,125 @@ class GoFileNativeSmoke {
             };
         });
         expectFailure(() -> redirect.openDownload(FILE), "gofile.bad_response");
+    }
+
+    private static void checkRanges(Path directory) throws Exception {
+        byte[] source = new byte[32 * 1024 * 1024 + 37];
+        new Random(42).nextBytes(source);
+        String digest = MiscTools.bin2hex(MessageDigest.getInstance("MD5").digest(source));
+        CyclicBarrier overlap = new CyclicBarrier(2);
+        AtomicInteger parallelRequests = new AtomicInteger();
+        GoFileClient rangeServer = new GoFileClient(url ->
+            new RangeRequest(url, source, overlap, false, false, parallelRequests));
+        GoFileClient.Entry rangeFile = new GoFileClient.Entry(DIRECT, Paths.get("ranged.bin"), source.length, digest);
+        GoFileTransfer.download(rangeServer, rangeFile, directory, 4, null, () -> true, n -> { });
+        require(parallelRequests.get() == 2, "two range requests overlap for a 32 MiB file");
+        require(Arrays.equals(source, Files.readAllBytes(directory.resolve("ranged.bin"))), "ranged bytes assemble in order");
+
+        AtomicInteger fullRequests = new AtomicInteger();
+        GoFileClient noRanges = new GoFileClient(url ->
+            new RangeRequest(url, source, null, true, false, fullRequests));
+        GoFileClient.Entry fallback = new GoFileClient.Entry(DIRECT, Paths.get("fallback.bin"), source.length, digest);
+        GoFileTransfer.download(noRanges, fallback, directory, 4, null, () -> true, n -> { });
+        require(fullRequests.get() == 1, "range refusal falls back to exactly one full stream");
+        require(Arrays.equals(source, Files.readAllBytes(directory.resolve("fallback.bin"))), "fallback keeps file bytes");
+
+        AtomicInteger lateRequests = new AtomicInteger();
+        GoFileClient changesAfterProbe = new GoFileClient(url ->
+            new RangeRequest(url, source, null, false, false, lateRequests) {
+                @Override
+                public int getResponseCode() {
+                    String range = getRequestProperty("Range");
+                    return range == null || !range.equals("bytes=0-0") ? 200 : super.getResponseCode();
+                }
+            });
+        GoFileClient.Entry lateFallback = new GoFileClient.Entry(DIRECT, Paths.get("changed.bin"), source.length, digest);
+        GoFileTransfer.download(changesAfterProbe, lateFallback, directory, 4, null, () -> true, n -> { });
+        require(lateRequests.get() == 1 && Arrays.equals(source, Files.readAllBytes(directory.resolve("changed.bin"))),
+                "a changed representation after the probe restarts with one full stream");
+
+        GoFileClient limited = new GoFileClient(url ->
+            new RangeRequest(url, source, null, false, true, fullRequests));
+        GoFileClient.Entry rejected = new GoFileClient.Entry(DIRECT, Paths.get("rate-limited.bin"), source.length, digest);
+        expectFailure(() -> GoFileTransfer.download(limited, rejected, directory, 4, null, () -> true, n -> { }),
+                "gofile.rate_limit");
+        require(fullRequests.get() == 1 && Files.notExists(directory.resolve("rate-limited.bin")),
+                "rate limiting does not trigger a full retry");
+    }
+
+    private static class RangeRequest extends HttpURLConnection {
+        private final byte[] source;
+        private final CyclicBarrier overlap;
+        private final boolean refuse;
+        private final boolean rateLimit;
+        private final AtomicInteger requests;
+
+        RangeRequest(URL url, byte[] source, CyclicBarrier overlap, boolean refuse, boolean rateLimit,
+                AtomicInteger requests) {
+            super(url);
+            this.source = source;
+            this.overlap = overlap;
+            this.refuse = refuse;
+            this.rateLimit = rateLimit;
+            this.requests = requests;
+        }
+
+        @Override
+        public int getResponseCode() {
+            return rateLimit ? 429 : range() ? 206 : 200;
+        }
+
+        @Override
+        public long getContentLengthLong() {
+            return end() - start() + 1;
+        }
+
+        @Override
+        public String getHeaderField(String key) {
+            if ("ETag".equals(key)) {
+                return "\"fixture\"";
+            }
+            return "Content-Range".equals(key) && range() ? "bytes " + start() + "-" + end() + "/" + source.length : null;
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            if (overlap != null) {
+                require("\"fixture\"".equals(getRequestProperty("If-Range")), "ranges pin the same representation");
+                try {
+                    overlap.await(5, TimeUnit.SECONDS);
+                } catch (Exception ex) {
+                    throw new IOException("range streams did not overlap", ex);
+                }
+            }
+            requests.incrementAndGet();
+            return new ByteArrayInputStream(source, start(), (int) getContentLengthLong());
+        }
+
+        private boolean range() {
+            return !refuse && getRequestProperty("Range") != null;
+        }
+
+        private int start() {
+            return range() ? Integer.parseInt(getRequestProperty("Range").substring(6).split("-")[0]) : 0;
+        }
+
+        private int end() {
+            return range() ? Integer.parseInt(getRequestProperty("Range").substring(6).split("-")[1]) : source.length - 1;
+        }
+
+        @Override
+        public void connect() {
+        }
+
+        @Override
+        public void disconnect() {
+        }
+
+        @Override
+        public boolean usingProxy() {
+            return false;
+        }
     }
 
     private static class Request extends HttpURLConnection {

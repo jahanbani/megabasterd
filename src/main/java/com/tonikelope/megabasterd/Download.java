@@ -552,7 +552,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
             getView().resume();
 
             if (_goFile) {
-                secureNotify();
+                synchronized (_secure_notify_lock) {
+                    _secure_notify_lock.notifyAll();
+                }
             }
             _main_panel.getDownload_manager().setPaused_all(false);
 
@@ -1191,7 +1193,8 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                 getView().getProgress_pbar().setVisible(true);
                 getView().getPause_button().setVisible(true);
             });
-            GoFileTransfer.download(GoFileClient.DEFAULT, entry, Paths.get(_download_path),
+            int slots = _main_panel.isUse_slots_down() ? _main_panel.getDefault_slots_down() : 1;
+            GoFileTransfer.download(GoFileClient.DEFAULT, entry, Paths.get(_download_path), slots,
                     _main_panel.getStream_supervisor(), this::continueGoFile, this::setProgress);
             getView().printStatusOK("File successfully downloaded!");
         } catch (IOException | RuntimeException ex) {
@@ -1213,10 +1216,23 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
     private boolean continueGoFile() {
         if (_pause && !_exit && !_main_panel.isExit()) {
-            setPaused_workers(1);
-            pause_worker_mono();
-            while (_pause && !_exit && !_main_panel.isExit()) {
-                secureWait();
+            boolean announcePaused;
+            synchronized (_workers_lock) {
+                announcePaused = _paused_workers == 0;
+                setPaused_workers(1);
+            }
+            if (announcePaused) {
+                pause_worker_mono();
+            }
+            synchronized (_secure_notify_lock) {
+                while (_pause && !_exit && !_main_panel.isExit()) {
+                    try {
+                        _secure_notify_lock.wait(250);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
             }
         }
         return !_exit && !_main_panel.isExit();
@@ -2165,7 +2181,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                 new_percent_progress = 99;
             }
 
-            if (new_percent_progress > old_percent_progress) {
+            if (new_percent_progress > old_percent_progress || (_goFile && new_percent_progress < old_percent_progress)) {
                 getView().updateProgressBar(_progress, _progress_bar_rate);
             }
         }

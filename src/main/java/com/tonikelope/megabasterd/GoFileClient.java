@@ -127,7 +127,7 @@ final class GoFileClient {
     }
 
     private Entry inspectDirect(String url) throws IOException {
-        HttpURLConnection connection = connect(url, "HEAD", null, downloadToken(url));
+        HttpURLConnection connection = connect(url, "HEAD", null, null, downloadToken(url));
         long size = -1;
         try {
             if (connection.getResponseCode() != 405 && connection.getResponseCode() != 501) {
@@ -138,7 +138,7 @@ final class GoFileClient {
             connection.disconnect();
         }
         if (size < 0) {
-            connection = connect(url, "GET", "bytes=0-0", downloadToken(url));
+            connection = connect(url, "GET", "bytes=0-0", null, downloadToken(url));
             try {
                 if (connection.getResponseCode() == 206) {
                     String contentRange = connection.getHeaderField("Content-Range");
@@ -213,7 +213,7 @@ final class GoFileClient {
     private JsonNode request(String id, int page, String password, String token) throws IOException {
         String url = API + id + "?page=" + page + "&pageSize=100"
                 + (password.isEmpty() ? "" : "&password=" + password);
-        HttpURLConnection connection = connect(url, "GET", null, token);
+        HttpURLConnection connection = connect(url, "GET", null, null, token);
         try {
             int status = connection.getResponseCode();
             if (status == 429) {
@@ -285,13 +285,21 @@ final class GoFileClient {
     }
 
     HttpURLConnection openDownload(String url) throws IOException {
+        return openFile(url, null, null);
+    }
+
+    HttpURLConnection openRange(String url, long start, long end, String etag) throws IOException {
+        return openFile(url, "bytes=" + start + "-" + end, etag);
+    }
+
+    private HttpURLConnection openFile(String url, String range, String etag) throws IOException {
         if (!isDownloadUrl(url)) {
             throw new Failure("gofile.unsupported");
         }
-        return connect(url, "GET", null, downloadToken(url));
+        return connect(url, "GET", range, etag, downloadToken(url));
     }
 
-    private HttpURLConnection connect(String url, String method, String range, String token) throws IOException {
+    private HttpURLConnection connect(String url, String method, String range, String etag, String token) throws IOException {
         for (int redirect = 0; redirect <= 5; redirect++) {
             URI uri = goFileUri(url);
             if (uri == null) {
@@ -305,6 +313,9 @@ final class GoFileClient {
             connection.setRequestProperty("Accept-Encoding", "identity");
             if (range != null) {
                 connection.setRequestProperty("Range", range);
+                if (etag != null) {
+                    connection.setRequestProperty("If-Range", etag);
+                }
             }
             if (!token.isEmpty()) {
                 connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -336,6 +347,10 @@ final class GoFileClient {
     }
 
     static void requireFileResponse(HttpURLConnection connection) throws IOException {
+        requireFileResponse(connection, 200);
+    }
+
+    static void requireFileResponse(HttpURLConnection connection, int expected) throws IOException {
         int status = connection.getResponseCode();
         if (status == 401 || status == 403) {
             throw new Failure(token().isEmpty() ? "gofile.token_required" : "gofile.auth");
@@ -343,7 +358,7 @@ final class GoFileClient {
         if (status == 429) {
             throw new Failure("gofile.rate_limit");
         }
-        if (status != 200 || !isDownloadUrl(connection.getURL().toString())) {
+        if (status != expected || !isDownloadUrl(connection.getURL().toString())) {
             throw new Failure("gofile.unavailable");
         }
     }

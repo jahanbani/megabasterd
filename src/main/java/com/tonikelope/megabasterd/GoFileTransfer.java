@@ -22,7 +22,7 @@ final class GoFileTransfer {
     private GoFileTransfer() {
     }
 
-    static void download(GoFileClient client, GoFileClient.Entry entry, Path destination,
+    static void download(GoFileClient client, GoFileClient.Entry entry, Path destination, int slots,
             StreamThrottlerSupervisor throttle, Gate gate, LongConsumer progress) throws IOException {
         checkGate(gate);
         Path root = Files.createDirectories(destination).toRealPath();
@@ -50,7 +50,11 @@ final class GoFileTransfer {
         }
         Path temporary = Files.createTempFile(folder, ".gofile-", ".part");
         try {
-            transfer(client, entry, temporary, throttle, gate, progress);
+            if (GoFileRanges.transfer(client, entry, temporary, slots, throttle, gate, progress)) {
+                verifyFile(temporary, entry, gate);
+            } else {
+                transfer(client, entry, temporary, throttle, gate, progress);
+            }
             checkGate(gate);
             try {
                 Files.move(temporary, target);
@@ -98,11 +102,33 @@ final class GoFileTransfer {
             if (written != entry.size) {
                 throw new GoFileClient.Failure("gofile.size_changed");
             }
-            if (digest != null && !entry.md5.equalsIgnoreCase(MiscTools.bin2hex(digest.digest()))) {
-                throw new GoFileClient.Failure("gofile.integrity_error");
-            }
+            verifyDigest(entry, digest);
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static void verifyFile(Path file, GoFileClient.Entry entry, Gate gate) throws IOException {
+        if (Files.size(file) != entry.size) {
+            throw new GoFileClient.Failure("gofile.size_changed");
+        }
+        if (!entry.md5.isEmpty()) {
+            MessageDigest digest = md5();
+            try (InputStream input = Files.newInputStream(file)) {
+                byte[] buffer = new byte[128 * 1024];
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    checkGate(gate);
+                    digest.update(buffer, 0, read);
+                }
+            }
+            verifyDigest(entry, digest);
+        }
+    }
+
+    private static void verifyDigest(GoFileClient.Entry entry, MessageDigest digest) throws IOException {
+        if (digest != null && !entry.md5.equalsIgnoreCase(MiscTools.bin2hex(digest.digest()))) {
+            throw new GoFileClient.Failure("gofile.integrity_error");
         }
     }
 
@@ -114,8 +140,8 @@ final class GoFileTransfer {
         }
     }
 
-    private static void checkGate(Gate gate) throws InterruptedIOException {
-        if (!gate.continueTransfer() || Thread.currentThread().isInterrupted()) {
+    static void checkGate(Gate gate) throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted() || !gate.continueTransfer()) {
             throw new InterruptedIOException();
         }
     }

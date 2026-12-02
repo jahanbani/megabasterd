@@ -2,12 +2,14 @@ package com.tonikelope.megabasterd;
 
 import static com.tonikelope.megabasterd.I18n.tr;
 import java.awt.BorderLayout;
+import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Path;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -87,10 +89,25 @@ final class DownloadImportPreview extends JDialog {
         detail.setLineWrap(true);
         detail.setWrapStyleWord(false);
         detail.getAccessibleContext().setAccessibleName(tr("import.column.entry"));
+        JButton browser = new JButton(tr("gofile.open_browser"));
+        browser.setVisible(batch.external.stream().anyMatch(GoFileClient::isShare));
+        browser.setEnabled(false);
+        browser.addActionListener(event -> {
+            int row = table.getSelectedRow();
+            if (row >= 0) {
+                openGoFile(batch.rows.get(row).link);
+            }
+        });
         table.getSelectionModel().addListSelectionListener(event -> {
             int row = table.getSelectedRow();
             detail.setText(row < 0 ? "" : batch.rows.get(row).detail);
             detail.setCaretPosition(0);
+            if (row >= 0) {
+                String link = batch.rows.get(row).link;
+                browser.setEnabled(batch.external.contains(link) && GoFileClient.isShare(link));
+            } else {
+                browser.setEnabled(false);
+            }
         });
         if (!batch.rows.isEmpty()) {
             table.setRowSelectionInterval(0, 0);
@@ -133,6 +150,7 @@ final class DownloadImportPreview extends JDialog {
         });
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        buttons.add(browser);
         buttons.add(copy);
         buttons.add(save);
         buttons.add(back);
@@ -151,6 +169,20 @@ final class DownloadImportPreview extends JDialog {
 
     boolean isConfirmed() {
         return confirmed;
+    }
+
+    private void openGoFile(String link) {
+        if (!GoFileClient.isShare(link)) {
+            return;
+        }
+        try {
+            if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                throw new IOException("Desktop browsing unavailable");
+            }
+            Desktop.getDesktop().browse(URI.create(link));
+        } catch (IOException | SecurityException ex) {
+            JOptionPane.showMessageDialog(this, tr("gofile.browser_error"), getTitle(), JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     private boolean saveHistory(Path history, DownloadImport batch) {

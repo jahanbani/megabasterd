@@ -97,7 +97,7 @@ public class DownloadManager extends TransferenceManager {
 
         for (Transference t : _transference_provision_queue) {
 
-            links.add(((Download) t).getUrl());
+            links.add(((Download) t).shareUrl());
         }
 
         out += String.join("\r\n", links);
@@ -110,12 +110,12 @@ public class DownloadManager extends TransferenceManager {
 
         for (Transference t : _transference_waitstart_aux_queue) {
 
-            links.add(((Download) t).getUrl());
+            links.add(((Download) t).shareUrl());
         }
 
         for (Transference t : _transference_waitstart_queue) {
 
-            links.add(((Download) t).getUrl());
+            links.add(((Download) t).shareUrl());
         }
 
         out += String.join("\r\n", links);
@@ -128,7 +128,7 @@ public class DownloadManager extends TransferenceManager {
 
         for (Transference t : _transference_running_list) {
 
-            links.add(((Download) t).getUrl());
+            links.add(((Download) t).shareUrl());
         }
 
         out += String.join("\r\n", links);
@@ -141,7 +141,7 @@ public class DownloadManager extends TransferenceManager {
 
         for (Transference t : _transference_finished_queue) {
 
-            links.add(((Download) t).getUrl());
+            links.add(((Download) t).shareUrl());
         }
 
         out += String.join("\r\n", links);

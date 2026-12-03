@@ -1799,7 +1799,7 @@ public final class MainPanel {
                         if (download.isPaused()) {
                             download.pause();
                         }
-                        if (download.isGoFile()) {
+                        if (download.isHttpFile()) {
                             download.stopDownloader();
                         }
                         MiscTools.GUIRun(() -> {
@@ -1858,7 +1858,7 @@ public final class MainPanel {
                         for (Transference trans : _download_manager.getTransference_running_list()) {
                             Download download = (Download) trans;
                             dl_count++;
-                            dl_workers += download.isGoFile() ? 1 : download.getChunkworkers().size();
+                            dl_workers += download.isHttpFile() ? 1 : download.getChunkworkers().size();
                         }
                         for (Transference trans : _upload_manager.getTransference_running_list()) {
                             Upload upload = (Upload) trans;

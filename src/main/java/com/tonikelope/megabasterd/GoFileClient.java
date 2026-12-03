@@ -41,20 +41,6 @@ final class GoFileClient {
         this.transport = transport;
     }
 
-    static final class Entry {
-        final String url;
-        final Path relativePath;
-        final long size;
-        final String md5;
-
-        Entry(String url, Path relativePath, long size, String md5) {
-            this.url = url;
-            this.relativePath = relativePath;
-            this.size = size;
-            this.md5 = md5;
-        }
-    }
-
     static final class Failure extends IOException {
         final String messageKey;
 
@@ -105,8 +91,8 @@ final class GoFileClient {
         return null;
     }
 
-    List<Entry> resolve(String url, char[] password) throws IOException {
-        List<Entry> files = new ArrayList<>();
+    List<HttpDownloadFile> resolve(String url, char[] password) throws IOException {
+        List<HttpDownloadFile> files = new ArrayList<>();
         if (isShare(url)) {
             String token = token();
             if (token.isEmpty()) {
@@ -126,7 +112,7 @@ final class GoFileClient {
         return files;
     }
 
-    private Entry inspectDirect(String url) throws IOException {
+    private HttpDownloadFile inspectDirect(String url) throws IOException {
         HttpURLConnection connection = connect(url, "HEAD", null, null, downloadToken(url));
         long size = -1;
         try {
@@ -164,11 +150,11 @@ final class GoFileClient {
         String path = URI.create(url).getRawPath();
         String last = path.substring(path.lastIndexOf('/') + 1);
         String name = URLDecoder.decode(last.replace("+", "%2B"), "UTF-8");
-        return new Entry(url, safeComponent(name), size, "");
+        return new HttpDownloadFile(url, safeComponent(name), size, "");
     }
 
     private void list(String id, Path parent, boolean root, String password, String token,
-            List<Entry> files, Set<String> ancestors) throws IOException {
+            List<HttpDownloadFile> files, Set<String> ancestors) throws IOException {
         if (!CONTENT_ID.matcher(id).matches() || ancestors.size() >= 128 || !ancestors.add(id)) {
             throw new Failure("gofile.bad_response");
         }
@@ -260,14 +246,14 @@ final class GoFileClient {
         }
     }
 
-    private static Entry file(JsonNode node, Path parent) throws IOException {
+    private static HttpDownloadFile file(JsonNode node, Path parent) throws IOException {
         String link = node.path("link").asText();
         long size = node.path("size").asLong(-1);
         if (!isDownloadUrl(link) || size < 0) {
             throw new Failure("gofile.bad_response");
         }
         String md5 = node.path("md5").asText();
-        return new Entry(link, parent.resolve(safeComponent(node.path("name").asText())), size,
+        return new HttpDownloadFile(link, parent.resolve(safeComponent(node.path("name").asText())), size,
                 md5.matches("(?i)[a-f0-9]{32}") ? md5 : "");
     }
 

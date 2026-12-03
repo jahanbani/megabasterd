@@ -205,7 +205,7 @@ public class DBTools {
 
         SQLException last_ex = null;
 
-        int attempts = GoFileClient.isDownloadUrl(url) ? 1 : 50;
+        int attempts = GoFileClient.isDownloadUrl(url) || TransferItClient.isDownloadUrl(url) ? 1 : 50;
         for (int attempt = 0; attempt < attempts; attempt++) {
 
             String candidate_name = (attempt == 0) ? filename : _appendSuffix(filename, "_" + MiscTools.genID(6));

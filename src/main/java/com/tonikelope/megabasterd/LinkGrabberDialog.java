@@ -82,8 +82,8 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
         return approvedImport.ready;
     }
 
-    List<GoFileClient.Entry> getApprovedGoFile() {
-        return approvedImport.goFileDownloads;
+    List<HttpDownloadFile> getApprovedHttpFiles() {
+        return approvedImport.httpDownloads;
     }
 
     public JTextArea getLinks_textarea() {
@@ -325,7 +325,7 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
         }
         previewOpen = true;
         DownloadImport batch = DownloadImport.parse(links_textarea.getText());
-        if (!batch.hasGoFile()) {
+        if (!batch.hasHostedDownloads()) {
             showImportPreview(batch);
             return;
         }
@@ -334,18 +334,20 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
         }
         final String destination = _download_path;
         dance_button.setEnabled(false);
-        dance_button.setText(tr("gofile.resolving"));
+        dance_button.setText(tr("import.resolving"));
         change_dir_button.setEnabled(false);
         links_textarea.setEnabled(false);
         dlc_button.setEnabled(false);
         goFilePreview = new SwingWorker<DownloadImport, Void>() {
             @Override
             protected DownloadImport doInBackground() {
-                return batch.resolveGoFile(Paths.get(destination), GoFileClient.DEFAULT, link -> {
+                return batch.resolveHosted(Paths.get(destination), GoFileClient.DEFAULT, TransferItClient.DEFAULT, (link, key) -> {
                     final char[][] result = new char[1][];
                     GUIRunAndWait(() -> {
                         if (isShowing()) {
-                            result[0] = promptSecret(tr("gofile.share_password_prompt", link), tr("gofile.title"));
+                            boolean transferIt = "transferit.password".equals(key);
+                            result[0] = promptSecret(tr(transferIt ? "transferit.password_prompt" : "gofile.share_password_prompt", link),
+                                    tr(transferIt ? "transferit.title" : "gofile.title"));
                         }
                     });
                     return result[0];
@@ -371,8 +373,8 @@ public class LinkGrabberDialog extends javax.swing.JDialog implements ClipboardC
                     Thread.currentThread().interrupt();
                 } catch (java.util.concurrent.ExecutionException ex) {
                     previewOpen = false;
-                    JOptionPane.showMessageDialog(LinkGrabberDialog.this, tr("gofile.network_error"),
-                            tr("gofile.title"), JOptionPane.ERROR_MESSAGE);
+                    JOptionPane.showMessageDialog(LinkGrabberDialog.this, tr("import.network_error"),
+                            tr("import.preview"), JOptionPane.ERROR_MESSAGE);
                 }
             }
         };

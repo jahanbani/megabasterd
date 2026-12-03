@@ -16,7 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,10 +24,10 @@ import java.util.regex.Pattern;
 final class DownloadImport {
     private static final Pattern URL = Pattern.compile(
             "(?i)(?:https?://|mega://|(?:moz|chrome)-extension://|(?<![\\w.@-])"
-            + "(?:www\\.)?(?:mega(?:\\.co)?\\.nz|gofile\\.io)/)[^\\s<>\"'\\[\\]{}]+");
+            + "(?:www\\.)?(?:mega(?:\\.co)?\\.nz|gofile\\.io|transfer\\.it)/)[^\\s<>\"'\\[\\]{}]+");
     private static final Pattern MEGA = Pattern.compile("(?i)https?://(?:www\\.)?mega(?:\\.co)?\\.nz(?=/|$)");
     private static final Pattern SHARE_HOST_WITHOUT_SCHEME = Pattern.compile(
-            "(?i)(?:www\\.)?(?:mega(?:\\.co)?\\.nz|gofile\\.io)/");
+            "(?i)(?:www\\.)?(?:mega(?:\\.co)?\\.nz|gofile\\.io|transfer\\.it)/");
     private static final String ID = "[A-Za-z0-9_-]+";
     private static final String KEY = ID + "={0,2}";
     private static final Pattern MEGA_SHARE = Pattern.compile("/#(?:!" + ID + "!" + KEY
@@ -40,6 +40,7 @@ final class DownloadImport {
     private static final String QUEUE = "import.status.ready";
     private static final String EXTERNAL = "import.status.external";
     private static final String GOFILE = "import.status.gofile";
+    private static final String TRANSFER_IT = "import.status.transferit";
     private static final String PROTECTED = "import.status.protected";
 
     static final class Row {
@@ -68,19 +69,19 @@ final class DownloadImport {
     final Set<String> ready;
     final Set<String> external;
     final Set<String> found;
-    final List<GoFileClient.Entry> goFileDownloads;
+    final List<HttpDownloadFile> httpDownloads;
 
     private DownloadImport(List<Row> rows, Set<String> ready, Set<String> external, Set<String> found,
-            List<GoFileClient.Entry> goFileDownloads) {
+            List<HttpDownloadFile> httpDownloads) {
         this.rows = Collections.unmodifiableList(rows);
         this.ready = Collections.unmodifiableSet(ready);
         this.external = Collections.unmodifiableSet(external);
         this.found = Collections.unmodifiableSet(found);
-        this.goFileDownloads = Collections.unmodifiableList(goFileDownloads);
+        this.httpDownloads = Collections.unmodifiableList(httpDownloads);
     }
 
-    boolean hasGoFile() {
-        return rows.stream().anyMatch(row -> GOFILE.equals(row.status));
+    boolean hasHostedDownloads() {
+        return rows.stream().anyMatch(row -> GOFILE.equals(row.status) || TRANSFER_IT.equals(row.status));
     }
 
     boolean needsGoFileToken() {
@@ -88,12 +89,17 @@ final class DownloadImport {
     }
 
     int readyCount() {
-        return ready.size() + goFileDownloads.size();
+        return ready.size() + httpDownloads.size();
     }
 
-    DownloadImport resolveGoFile(Path destination, GoFileClient client, Function<String, char[]> askPassword) {
+    private interface Resolver {
+        List<HttpDownloadFile> resolve(String link, char[] password) throws IOException;
+    }
+
+    DownloadImport resolveHosted(Path destination, GoFileClient goFile, TransferItClient transferIt,
+            BiFunction<String, String, char[]> askPassword) {
         List<Row> resolved = new ArrayList<>();
-        List<GoFileClient.Entry> downloads = new ArrayList<>();
+        List<HttpDownloadFile> downloads = new ArrayList<>();
         Set<String> remainingExternal = new LinkedHashSet<>(external);
         Set<String> urls = new LinkedHashSet<>();
         Set<Path> paths = new LinkedHashSet<>();
@@ -101,30 +107,16 @@ final class DownloadImport {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
-            if (!GOFILE.equals(row.status)) {
+            boolean isTransferIt = TRANSFER_IT.equals(row.status);
+            if (!GOFILE.equals(row.status) && !isTransferIt) {
                 resolved.add(row);
                 continue;
             }
             try {
-                List<GoFileClient.Entry> files;
-                try {
-                    files = client.resolve(row.link, null);
-                } catch (GoFileClient.Failure ex) {
-                    if (!"gofile.share_password".equals(ex.messageKey)) {
-                        throw ex;
-                    }
-                    char[] password = askPassword.apply(row.link);
-                    if (password == null) {
-                        throw ex;
-                    }
-                    try {
-                        files = client.resolve(row.link, password);
-                    } finally {
-                        Arrays.fill(password, '\0');
-                    }
-                }
+                List<HttpDownloadFile> files = resolveShare(row.link, isTransferIt ? transferIt::resolve : goFile::resolve,
+                        isTransferIt ? "transferit.password" : "gofile.share_password", askPassword);
                 remainingExternal.remove(row.link);
-                for (GoFileClient.Entry file : files) {
+                for (HttpDownloadFile file : files) {
                     Path target = destination.resolve(file.relativePath);
                     String status = QUEUE;
                     if (urls.contains(file.url) || paths.contains(target)) {
@@ -141,11 +133,33 @@ final class DownloadImport {
                 }
             } catch (GoFileClient.Failure ex) {
                 resolved.add(new Row(row.line, row.link, ex.messageKey));
+            } catch (TransferItClient.Failure ex) {
+                resolved.add(new Row(row.line, row.link, ex.messageKey));
             } catch (IOException ex) {
-                resolved.add(new Row(row.line, row.link, "gofile.network_error"));
+                resolved.add(new Row(row.line, row.link, isTransferIt ? "transferit.network_error" : "gofile.network_error"));
             }
         }
         return new DownloadImport(resolved, ready, remainingExternal, found, downloads);
+    }
+
+    private static List<HttpDownloadFile> resolveShare(String link, Resolver resolver, String passwordKey,
+            BiFunction<String, String, char[]> askPassword) throws IOException {
+        try {
+            return resolver.resolve(link, null);
+        } catch (GoFileClient.Failure | TransferItClient.Failure ex) {
+            if (!passwordKey.equals(ex.getMessage())) {
+                throw ex;
+            }
+            char[] password = askPassword.apply(link, passwordKey);
+            if (password == null) {
+                throw ex;
+            }
+            try {
+                return resolver.resolve(link, password);
+            } finally {
+                Arrays.fill(password, '\0');
+            }
+        }
     }
 
     static DownloadImport parse(String text) {
@@ -175,7 +189,7 @@ final class DownloadImport {
 
             for (String candidate : candidates) {
                 Row row = classify(i + 1, candidate);
-                boolean externalLink = EXTERNAL.equals(row.status) || GOFILE.equals(row.status);
+                boolean externalLink = EXTERNAL.equals(row.status) || GOFILE.equals(row.status) || TRANSFER_IT.equals(row.status);
                 if (row.ready() || externalLink || PROTECTED.equals(row.status)) {
                     if (!found.add(row.link)) {
                         row = new Row(row.line, row.link, "import.status.duplicate");
@@ -248,6 +262,10 @@ final class DownloadImport {
                     String secure = "https" + link.substring(link.indexOf(':'));
                     return new Row(line, secure, GoFileClient.isShare(secure) || GoFileClient.isDownloadUrl(secure)
                             ? GOFILE : EXTERNAL);
+                }
+                String transfer = TransferItClient.shareUrl(link);
+                if (transfer != null) {
+                    return new Row(line, transfer, TRANSFER_IT);
                 }
                 if (LEGACY_CRYPTER.matcher(link).matches()) {
                     return new Row(line, link, QUEUE);

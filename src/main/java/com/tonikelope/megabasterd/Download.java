@@ -17,8 +17,6 @@ import java.awt.Color;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -28,11 +26,9 @@ import static java.lang.Thread.sleep;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,10 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import static java.util.logging.Level.SEVERE;
 import java.util.logging.Logger;
-import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
-import javax.crypto.IllegalBlockSizeException;
-import javax.crypto.NoSuchPaddingException;
 import javax.swing.JComponent;
 
 /**
@@ -76,9 +69,10 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
     private final Object _turbo_proxy_lock;
     private volatile boolean _notified;
     private final String _url;
-    private final boolean _goFile;
-    private boolean _freshGoFile;
-    private volatile boolean _goFileRunning;
+    private final boolean _httpFile;
+    private final boolean _transferIt;
+    private boolean _freshHttpFile;
+    private volatile boolean _httpFileRunning;
     private final String _download_path;
     private final String _custom_chunks_dir;
     private volatile String _file_name;
@@ -204,8 +198,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _notified = false;
         _main_panel = main_panel;
         _url = url;
-        _goFile = GoFileClient.isDownloadUrl(url);
-        if (_goFile) {
+        _transferIt = TransferItClient.isDownloadUrl(url);
+        _httpFile = _transferIt || GoFileClient.isDownloadUrl(url);
+        if (_httpFile) {
             _auto_retry_on_error = false;
         }
         _download_path = download_path;
@@ -214,7 +209,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _file_size = file_size;
         _file_pass = file_pass;
         _file_noexpire = file_noexpire;
-        _use_slots = use_slots && !_goFile;
+        _use_slots = use_slots && !_httpFile;
         _restart = restart;
         _secure_notify_lock = new Object();
         _progress_lock = new Object();
@@ -254,8 +249,9 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _notified = false;
         _main_panel = download.getMain_panel();
         _url = download.getUrl();
-        _goFile = download.isGoFile();
-        if (_goFile) {
+        _transferIt = download._transferIt;
+        _httpFile = download.isHttpFile();
+        if (_httpFile) {
             _auto_retry_on_error = false;
         }
         _download_path = download.getDownload_path();
@@ -264,7 +260,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         _file_size = download.getFile_size();
         _file_pass = download.getFile_pass();
         _file_noexpire = download.getFile_noexpire();
-        _use_slots = download.getMain_panel().isUse_slots_down() && !_goFile;
+        _use_slots = download.getMain_panel().isUse_slots_down() && !_httpFile;
         _restart = true;
         _secure_notify_lock = new Object();
         _progress_lock = new Object();
@@ -283,19 +279,38 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
     }
 
-    static Download fromGoFile(MainPanel main, GoFileClient.Entry file, String destination, boolean priority) {
+    static Download fromHttpFile(MainPanel main, HttpDownloadFile file, String destination, boolean priority) {
         Download download = new Download(main, new MegaAPI(), file.url, destination, file.relativePath.toString(),
-                file.md5, file.size, null, null, false, false, null, priority);
-        download._freshGoFile = true;
+                file.integrityKey, file.size, null, null, false, false, null, priority);
+        download._freshHttpFile = true;
         return download;
     }
 
-    boolean isGoFile() {
-        return _goFile;
+    boolean isHttpFile() {
+        return _httpFile;
+    }
+
+    String shareUrl() {
+        return _transferIt ? TransferItClient.shareUrl(_url) : _url;
+    }
+
+    String downloadingStatus() {
+        return _httpFile ? I18n.tr(_transferIt ? "transferit.downloading" : "gofile.downloading")
+                : "Downloading file from mega ...";
+    }
+
+    private String httpTransferError(Exception ex) {
+        if (ex instanceof TransferItClient.Failure) {
+            return I18n.tr(((TransferItClient.Failure) ex).messageKey);
+        }
+        if (ex instanceof GoFileClient.Failure) {
+            return I18n.tr(((GoFileClient.Failure) ex).messageKey);
+        }
+        return I18n.tr(_transferIt ? "transferit.transfer_error" : "gofile.transfer_error");
     }
 
     boolean canRemoveRegistration() {
-        return !_goFile || (!_restart_triggered.get() && (!_freshGoFile || _provision_ok));
+        return !_httpFile || (!_restart_triggered.get() && (!_freshHttpFile || _provision_ok));
     }
 
     public boolean isPriority() {
@@ -551,7 +566,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
             getView().resume();
 
-            if (_goFile) {
+            if (_httpFile) {
                 synchronized (_secure_notify_lock) {
                     _secure_notify_lock.notifyAll();
                 }
@@ -575,7 +590,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
     @Override
     public void restart() {
 
-        if (_goFile && !_restart_triggered.compareAndSet(false, true)) {
+        if (_httpFile && !_restart_triggered.compareAndSet(false, true)) {
             return;
         }
         Download new_download = new Download(this);
@@ -728,8 +743,8 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
         getView().printStatusNormal("Starting download, please wait...");
 
-        if (_goFile) {
-            runGoFile();
+        if (_httpFile) {
+            runHttpFile();
             finishDownload();
             return;
         }
@@ -1182,31 +1197,36 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         finishDownload();
     }
 
-    private void runGoFile() {
-        _goFileRunning = true;
+    private void runHttpFile() {
+        _httpFileRunning = true;
         try {
-            GoFileClient.Entry entry = new GoFileClient.Entry(_url, Paths.get(_file_name), _file_size, _file_key);
+            HttpDownloadFile entry = new HttpDownloadFile(_url, Paths.get(_file_name), _file_size, _file_key);
             _thread_pool.execute(getProgress_meter());
             _main_panel.getGlobal_dl_speed().attachTransference(this);
-            getView().printStatusNormal(I18n.tr("gofile.downloading"));
+            getView().printStatusNormal(downloadingStatus());
             MiscTools.GUIRun(() -> {
                 getView().getProgress_pbar().setVisible(true);
                 getView().getPause_button().setVisible(true);
             });
-            int slots = _main_panel.isUse_slots_down() ? _main_panel.getDefault_slots_down() : 1;
-            GoFileTransfer.download(GoFileClient.DEFAULT, entry, Paths.get(_download_path), slots,
-                    _main_panel.getStream_supervisor(), this::continueGoFile, this::setProgress);
+            Path destination = Paths.get(_download_path);
+            if (_transferIt) {
+                HttpFileTransfer.download(TransferItClient.DEFAULT, entry, destination,
+                        _main_panel.getStream_supervisor(), this::continueHttpFile, this::setProgress, this::verifyTransferIt);
+            } else {
+                int slots = _main_panel.isUse_slots_down() ? _main_panel.getDefault_slots_down() : 1;
+                HttpFileTransfer.download(GoFileClient.DEFAULT, entry, destination, slots,
+                        _main_panel.getStream_supervisor(), this::continueHttpFile, this::setProgress);
+            }
             getView().printStatusOK("File successfully downloaded!");
         } catch (IOException | RuntimeException ex) {
             if (_canceled) {
                 getView().printStatusNormal("Download CANCELED!");
             } else if (!_main_panel.isExit()) {
-                _status_error = I18n.tr(ex instanceof GoFileClient.Failure
-                        ? ((GoFileClient.Failure) ex).messageKey : "gofile.transfer_error");
+                _status_error = httpTransferError(ex);
                 getView().printStatusError(_status_error);
             }
         } finally {
-            _goFileRunning = false;
+            _httpFileRunning = false;
             _exit = true;
             _main_panel.getGlobal_dl_speed().detachTransference(this);
             _thread_pool.shutdown();
@@ -1214,7 +1234,25 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         }
     }
 
-    private boolean continueGoFile() {
+    private void verifyTransferIt(Path temporary) throws IOException {
+        if (!acquireIntegrityCheckPermit()) {
+            throw new java.io.InterruptedIOException();
+        }
+        try {
+            getView().printStatusNormal("Checking file integrity, please wait...");
+            if (!verifyFileCBCMAC(temporary.toString())) {
+                throw new TransferItClient.Failure("transferit.integrity");
+            }
+        } catch (TransferItClient.Failure ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new TransferItClient.Failure("transferit.integrity");
+        } finally {
+            INTEGRITY_CHECK_PERMIT.release();
+        }
+    }
+
+    private boolean continueHttpFile() {
         if (_pause && !_exit && !_main_panel.isExit()) {
             boolean announcePaused;
             synchronized (_workers_lock) {
@@ -1260,7 +1298,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
             }
         }
 
-        if (global_cancel || (_goFile
+        if (global_cancel || (_httpFile
                 ? _canceled || (_status_error == null && !_main_panel.isExit())
                 : (_status_error == null && !_canceled) || !_auto_retry_on_error)) {
 
@@ -1383,20 +1421,20 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
         _provision_ok = false;
 
-        if (_goFile && _file_name == null) {
+        if (_httpFile && _file_name == null) {
             try {
-                GoFileClient.Entry entry = GoFileClient.DEFAULT.resolve(_url, null).get(0);
+                HttpDownloadFile entry = _transferIt ? TransferItClient.DEFAULT.findFile(_url)
+                        : GoFileClient.DEFAULT.resolve(_url, null).get(0);
                 _file_name = entry.relativePath.toString();
                 _file_size = entry.size;
-                _file_key = entry.md5;
+                _file_key = entry.integrityKey;
             } catch (IOException ex) {
-                _status_error = I18n.tr(ex instanceof GoFileClient.Failure
-                        ? ((GoFileClient.Failure) ex).messageKey : "gofile.network_error");
+                _status_error = httpTransferError(ex);
             }
         }
 
         try {
-            if (_file_name == null && !_goFile) {
+            if (_file_name == null && !_httpFile) {
 
                 //New single file links
                 file_info = getMegaFileMetadata(_url, getMain_panel().getView(), retry);
@@ -1458,7 +1496,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
                 File temp_file = new File(filename + ".mctemp");
 
-                if (!_goFile && file.exists() && !temp_file.exists() && file.length() != _file_size) {
+                if (!_httpFile && file.exists() && !temp_file.exists() && file.length() != _file_size) {
                     _file_name = _file_name.replaceFirst("\\..*$", "_" + MiscTools.genID(8) + "_$0");
                 }
 
@@ -1470,7 +1508,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                 //Resuming single file links and new/resuming folder links
                 try {
 
-                    if (!_freshGoFile) {
+                    if (!_freshHttpFile) {
                         deleteDownload(_url); //If resuming
                     }
 
@@ -1774,21 +1812,24 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
         return false;
     }
 
-    private boolean verifyFileCBCMAC(String filename) throws FileNotFoundException, Exception, NoSuchAlgorithmException, NoSuchPaddingException, InvalidKeyException, InvalidAlgorithmParameterException, IllegalBlockSizeException, BadPaddingException {
+    private boolean verifyFileCBCMAC(String filename) throws IOException, java.security.GeneralSecurityException {
+        return verifyFileCBCMAC(Paths.get(filename), _file_key, getFile_size(), () -> _exit,
+                _transferIt ? bytes -> { } : this::setProgress);
+    }
 
-        int old_thread_priority = Thread.currentThread().getPriority();
-
-        int[] int_key = bin2i32a(UrlBASE642Bin(_file_key));
+    static boolean verifyFileCBCMAC(Path filename, String key, long size, java.util.function.BooleanSupplier stopped,
+            java.util.function.LongConsumer progress) throws IOException, java.security.GeneralSecurityException {
+        int[] int_key = bin2i32a(UrlBASE642Bin(key));
         int[] iv = new int[]{int_key[4], int_key[5]};
         int[] meta_mac = new int[]{int_key[6], int_key[7]};
         int[] file_mac = {0, 0, 0, 0};
         int[] cbc_iv = {0, 0, 0, 0};
 
-        byte[] byte_file_key = initMEGALinkKey(getFile_key());
+        byte[] byte_file_key = initMEGALinkKey(key);
 
         Cipher cryptor = genCrypter("AES", "AES/CBC/NoPadding", byte_file_key, i32a2bin(cbc_iv));
 
-        try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(filename))) {
+        try (BufferedInputStream is = new BufferedInputStream(Files.newInputStream(filename))) {
 
             long chunk_id = 1L;
             long tot = 0L;
@@ -1798,13 +1839,13 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
             int[] chunk_mac = new int[4];
 
             try {
-                while (!_exit) {
+                while (!stopped.getAsBoolean()) {
 
                     long chunk_offset = ChunkWriterManager.calculateChunkOffset(chunk_id, 1);
 
-                    long chunk_size = ChunkWriterManager.calculateChunkSize(chunk_id, this.getFile_size(), chunk_offset, 1);
+                    long chunk_size = ChunkWriterManager.calculateChunkSize(chunk_id, size, chunk_offset, 1);
 
-                    ChunkWriterManager.checkChunkID(chunk_id, this.getFile_size(), chunk_offset);
+                    ChunkWriterManager.checkChunkID(chunk_id, size, chunk_offset);
 
                     tot += chunk_size;
 
@@ -1841,7 +1882,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
                     file_mac = bin2i32a(cryptor.doFinal(i32a2bin(file_mac)));
 
-                    setProgress(tot);
+                    progress.accept(tot);
 
                     chunk_id++;
 
@@ -2181,7 +2222,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
                 new_percent_progress = 99;
             }
 
-            if (new_percent_progress > old_percent_progress || (_goFile && new_percent_progress < old_percent_progress)) {
+            if (new_percent_progress > old_percent_progress || (_httpFile && new_percent_progress < old_percent_progress)) {
                 getView().updateProgressBar(_progress, _progress_bar_rate);
             }
         }
@@ -2283,7 +2324,7 @@ public class Download implements Transference, Runnable, SecureSingleThreadNotif
 
     @Override
     public int getTotWorkers() {
-        return _goFile ? (_goFileRunning ? 1 : 0) : getChunkworkers().size();
+        return _httpFile ? (_httpFileRunning ? 1 : 0) : getChunkworkers().size();
     }
 
 }

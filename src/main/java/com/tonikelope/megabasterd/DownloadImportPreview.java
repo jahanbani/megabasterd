@@ -89,13 +89,13 @@ final class DownloadImportPreview extends JDialog {
         detail.setLineWrap(true);
         detail.setWrapStyleWord(false);
         detail.getAccessibleContext().setAccessibleName(tr("import.column.entry"));
-        JButton browser = new JButton(tr("gofile.open_browser"));
-        browser.setVisible(batch.external.stream().anyMatch(GoFileClient::isShare));
+        JButton browser = new JButton(tr("import.open_share"));
+        browser.setVisible(batch.external.stream().anyMatch(DownloadImportPreview::isBrowserShare));
         browser.setEnabled(false);
         browser.addActionListener(event -> {
             int row = table.getSelectedRow();
             if (row >= 0) {
-                openGoFile(batch.rows.get(row).link);
+                openShare(batch.rows.get(row).link);
             }
         });
         table.getSelectionModel().addListSelectionListener(event -> {
@@ -104,7 +104,7 @@ final class DownloadImportPreview extends JDialog {
             detail.setCaretPosition(0);
             if (row >= 0) {
                 String link = batch.rows.get(row).link;
-                browser.setEnabled(batch.external.contains(link) && GoFileClient.isShare(link));
+                browser.setEnabled(batch.external.contains(link) && isBrowserShare(link));
             } else {
                 browser.setEnabled(false);
             }
@@ -171,8 +171,12 @@ final class DownloadImportPreview extends JDialog {
         return confirmed;
     }
 
-    private void openGoFile(String link) {
-        if (!GoFileClient.isShare(link)) {
+    private static boolean isBrowserShare(String link) {
+        return GoFileClient.isShare(link) || TransferItClient.shareUrl(link) != null;
+    }
+
+    private void openShare(String link) {
+        if (!isBrowserShare(link)) {
             return;
         }
         try {
@@ -181,7 +185,7 @@ final class DownloadImportPreview extends JDialog {
             }
             Desktop.getDesktop().browse(URI.create(link));
         } catch (IOException | SecurityException ex) {
-            JOptionPane.showMessageDialog(this, tr("gofile.browser_error"), getTitle(), JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, tr("import.browser_error"), getTitle(), JOptionPane.WARNING_MESSAGE);
         }
     }
 

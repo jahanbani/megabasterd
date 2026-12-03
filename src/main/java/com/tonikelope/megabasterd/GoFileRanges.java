@@ -32,21 +32,21 @@ final class GoFileRanges {
         return (int) Math.max(1, Math.min(Math.min(configuredSlots, Transference.MAX_WORKERS), size / MIN_BYTES_PER_SLOT));
     }
 
-    static boolean transfer(GoFileClient client, GoFileClient.Entry entry, Path temporary, int slots,
-            StreamThrottlerSupervisor throttle, GoFileTransfer.Gate gate, LongConsumer progress) throws IOException {
+    static boolean transfer(GoFileClient client, HttpDownloadFile entry, Path temporary, int slots,
+            StreamThrottlerSupervisor throttle, HttpFileTransfer.Gate gate, LongConsumer progress) throws IOException {
         int count = slotsFor(entry.size, slots);
         if (count < 2) {
             return false;
         }
 
-        GoFileTransfer.checkGate(gate);
+        HttpFileTransfer.checkGate(gate);
         String etag;
         HttpURLConnection probe = client.openRange(entry.url, 0, 0, null);
         try {
             requireRange(probe, 0, 0, entry.size);
             String validator = probe.getHeaderField("ETag");
             etag = validator != null && validator.startsWith("\"") && validator.endsWith("\"") ? validator : null;
-            if (etag == null && entry.md5.isEmpty()) {
+            if (etag == null && entry.integrityKey.isEmpty()) {
                 return false;
             }
         } catch (UnsupportedRange ex) {
@@ -110,11 +110,11 @@ final class GoFileRanges {
         return true;
     }
 
-    private static void fetchPart(GoFileClient client, GoFileClient.Entry entry, Path temporary,
-            StreamThrottlerSupervisor throttle, GoFileTransfer.Gate gate, AtomicReference<IOException> failure,
+    private static void fetchPart(GoFileClient client, HttpDownloadFile entry, Path temporary,
+            StreamThrottlerSupervisor throttle, HttpFileTransfer.Gate gate, AtomicReference<IOException> failure,
             LongConsumer progress, String etag, long start, long end) throws IOException {
-        GoFileTransfer.Gate active = () -> failure.get() == null && gate.continueTransfer();
-        GoFileTransfer.checkGate(active);
+        HttpFileTransfer.Gate active = () -> failure.get() == null && gate.continueTransfer();
+        HttpFileTransfer.checkGate(active);
         HttpURLConnection connection = client.openRange(entry.url, start, end, etag);
         try {
             requireRange(connection, start, end, entry.size);
@@ -128,7 +128,7 @@ final class GoFileRanges {
                 byte[] buffer = new byte[64 * 1024];
                 long position = start;
                 while (position <= end) {
-                    GoFileTransfer.checkGate(active);
+                    HttpFileTransfer.checkGate(active);
                     int read = in.read(buffer, 0, (int) Math.min(buffer.length, end - position + 1));
                     if (read < 0) {
                         throw new GoFileClient.Failure("gofile.size_changed");

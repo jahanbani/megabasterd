@@ -65,8 +65,8 @@ class GoFileNativeSmoke {
 
         GoFileClient.setSessionToken("");
         DownloadImport batch = DownloadImport.parse(SHARE + "\n" + DIRECT);
-        require(batch.hasGoFile() && batch.needsGoFileToken(), "GoFile inputs recognized for native preview");
-        DownloadImport noToken = batch.resolveGoFile(directory, client, link -> null);
+        require(batch.hasHostedDownloads() && batch.needsGoFileToken(), "GoFile inputs recognized for native preview");
+        DownloadImport noToken = batch.resolveHosted(directory, client, TransferItClient.DEFAULT, (link, key) -> null);
         require("gofile.token_required".equals(noToken.rows.get(0).status) && noToken.readyCount() == 1,
                 "share listings require a token; direct links do not");
         require(http.size() == 2 && "HEAD".equals(http.get(0).getRequestMethod())
@@ -76,7 +76,7 @@ class GoFileNativeSmoke {
 
         GoFileClient.setSessionToken(TOKEN);
         http.clear();
-        DownloadImport preview = batch.resolveGoFile(directory, client, link -> {
+        DownloadImport preview = batch.resolveHosted(directory, client, TransferItClient.DEFAULT, (link, key) -> {
             require(SHARE.equals(link), "prompt names the password-protected share");
             return "fixture password".toCharArray();
         });
@@ -99,26 +99,26 @@ class GoFileNativeSmoke {
             });
         }
 
-        GoFileClient.Entry first = preview.goFileDownloads.get(0);
+        HttpDownloadFile first = preview.httpDownloads.get(0);
         List<Long> progress = new ArrayList<>();
-        GoFileTransfer.download(client, first, directory, 1, null, () -> true, progress::add);
+        HttpFileTransfer.download(client, first, directory, 1, null, () -> true, progress::add);
         require(Arrays.equals(CONTENT, Files.readAllBytes(expected)), "native queue transport writes file bytes");
         require(progress.get(progress.size() - 1) == CONTENT.length, "byte progress reported");
         Request get = http.get(http.size() - 1);
         require(("accountToken=" + TOKEN).equals(get.getRequestProperty("Cookie")), "authorized storage request");
 
-        expectFailure(() -> GoFileTransfer.download(client, first, directory, 1, null, () -> true, n -> { }),
+        expectFailure(() -> HttpFileTransfer.download(client, first, directory, 1, null, () -> true, n -> { }),
                 "gofile.exists");
         require(Arrays.equals(CONTENT, Files.readAllBytes(expected)), "existing file is preserved");
-        GoFileClient.Entry changed = new GoFileClient.Entry(FILE, Paths.get("wrong.txt"), CONTENT.length,
+        HttpDownloadFile changed = new HttpDownloadFile(FILE, Paths.get("wrong.txt"), CONTENT.length,
                 "00000000000000000000000000000000");
-        expectFailure(() -> GoFileTransfer.download(client, changed, directory, 1, null, () -> true, n -> { }),
+        expectFailure(() -> HttpFileTransfer.download(client, changed, directory, 1, null, () -> true, n -> { }),
                 "gofile.integrity_error");
         require(Files.notExists(directory.resolve("wrong.txt")), "failed integrity check leaves no destination file");
 
-        GoFileClient.Entry other = preview.goFileDownloads.get(1);
+        HttpDownloadFile other = preview.httpDownloads.get(1);
         try {
-            GoFileTransfer.download(client, other, directory, 1, null, () -> false, n -> { });
+            HttpFileTransfer.download(client, other, directory, 1, null, () -> false, n -> { });
             throw new AssertionError("canceled transfer should stop");
         } catch (InterruptedIOException expectedCancellation) {
             require(Files.notExists(directory.resolve(other.relativePath)), "cancellation leaves no destination file");
@@ -157,16 +157,16 @@ class GoFileNativeSmoke {
         AtomicInteger parallelRequests = new AtomicInteger();
         GoFileClient rangeServer = new GoFileClient(url ->
             new RangeRequest(url, source, overlap, false, false, parallelRequests));
-        GoFileClient.Entry rangeFile = new GoFileClient.Entry(DIRECT, Paths.get("ranged.bin"), source.length, digest);
-        GoFileTransfer.download(rangeServer, rangeFile, directory, 4, null, () -> true, n -> { });
+        HttpDownloadFile rangeFile = new HttpDownloadFile(DIRECT, Paths.get("ranged.bin"), source.length, digest);
+        HttpFileTransfer.download(rangeServer, rangeFile, directory, 4, null, () -> true, n -> { });
         require(parallelRequests.get() == 2, "two range requests overlap for a 32 MiB file");
         require(Arrays.equals(source, Files.readAllBytes(directory.resolve("ranged.bin"))), "ranged bytes assemble in order");
 
         AtomicInteger fullRequests = new AtomicInteger();
         GoFileClient noRanges = new GoFileClient(url ->
             new RangeRequest(url, source, null, true, false, fullRequests));
-        GoFileClient.Entry fallback = new GoFileClient.Entry(DIRECT, Paths.get("fallback.bin"), source.length, digest);
-        GoFileTransfer.download(noRanges, fallback, directory, 4, null, () -> true, n -> { });
+        HttpDownloadFile fallback = new HttpDownloadFile(DIRECT, Paths.get("fallback.bin"), source.length, digest);
+        HttpFileTransfer.download(noRanges, fallback, directory, 4, null, () -> true, n -> { });
         require(fullRequests.get() == 1, "range refusal falls back to exactly one full stream");
         require(Arrays.equals(source, Files.readAllBytes(directory.resolve("fallback.bin"))), "fallback keeps file bytes");
 
@@ -179,15 +179,15 @@ class GoFileNativeSmoke {
                     return range == null || !range.equals("bytes=0-0") ? 200 : super.getResponseCode();
                 }
             });
-        GoFileClient.Entry lateFallback = new GoFileClient.Entry(DIRECT, Paths.get("changed.bin"), source.length, digest);
-        GoFileTransfer.download(changesAfterProbe, lateFallback, directory, 4, null, () -> true, n -> { });
+        HttpDownloadFile lateFallback = new HttpDownloadFile(DIRECT, Paths.get("changed.bin"), source.length, digest);
+        HttpFileTransfer.download(changesAfterProbe, lateFallback, directory, 4, null, () -> true, n -> { });
         require(lateRequests.get() == 1 && Arrays.equals(source, Files.readAllBytes(directory.resolve("changed.bin"))),
                 "a changed representation after the probe restarts with one full stream");
 
         GoFileClient limited = new GoFileClient(url ->
             new RangeRequest(url, source, null, false, true, fullRequests));
-        GoFileClient.Entry rejected = new GoFileClient.Entry(DIRECT, Paths.get("rate-limited.bin"), source.length, digest);
-        expectFailure(() -> GoFileTransfer.download(limited, rejected, directory, 4, null, () -> true, n -> { }),
+        HttpDownloadFile rejected = new HttpDownloadFile(DIRECT, Paths.get("rate-limited.bin"), source.length, digest);
+        expectFailure(() -> HttpFileTransfer.download(limited, rejected, directory, 4, null, () -> true, n -> { }),
                 "gofile.rate_limit");
         require(fullRequests.get() == 1 && Files.notExists(directory.resolve("rate-limited.bin")),
                 "rate limiting does not trigger a full retry");
